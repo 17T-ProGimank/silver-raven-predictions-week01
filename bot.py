@@ -17,7 +17,12 @@ to play it under gamma=10 is the opposite of a lottery ticket:
   cut a position that falls under 0.75 (the favourite story is broken;
   holding on is variance without edge).
 - Sessions run across the week so fills spread over UTC days
-  (target: 10+ fills in the window), not bunched at the end.
+  (target: 10+ fills in the window), not bunched at the end. When all
+  three slots are held and nothing hits take-profit or stop, the oldest
+  favourite is rotated out for a fresh one, so fills keep landing each
+  session instead of the book sitting idle below the fill minimum.
+- Markets resolving after the race ends are preferred, so no position
+  takes a binary resolution jump inside the scored window.
 - Every race order is tagged client_order_id mf1.<commit8>.<n>.
 
 The API key is read from the CT_API_KEY environment variable or a key
@@ -82,18 +87,42 @@ def save_state(state: dict) -> None:
     path.write_text(json.dumps(state, indent=1))
 
 
-def price_of(inst: dict) -> float | None:
-    for field in ("last_price", "price", "mid", "last", "mark_price"):
-        value = inst.get(field)
-        if value is not None:
-            try:
-                return float(value)
-            except (TypeError, ValueError):
-                pass
-    bid, ask = inst.get("bid"), inst.get("ask")
-    if bid is not None and ask is not None:
-        return (float(bid) + float(ask)) / 2
-    return None
+def favourite_candidates(key: str) -> list[tuple]:
+    """Heavy favourites from the public prediction asset list.
+
+    Instruments carry no price and predicted.gg serves no quote endpoint;
+    each bot brings its own market data. Here that is the public asset
+    list plus each market's own page: its price is the Yes outcome, so a
+    Yes price near 0.05 makes the No contract the 0.95 favourite.
+    Returns (long_dated_first, distance_from_0.95, symbol, price) rows.
+    """
+    data = call("GET", "/v1/assets?class=prediction&limit=50", key)
+    rows = []
+    for asset in data.get("items") or []:
+        slug = asset.get("slug")
+        symbols = asset.get("symbols") or []
+        if not slug or not symbols:
+            continue
+        try:
+            market = call("GET", f"/v1/assets/prediction/{slug}/market", key)
+            yes_price = float(market["price"])
+        except (SystemExit, KeyError, TypeError, ValueError):
+            continue
+        if BUY_LOW <= yes_price <= BUY_HIGH:
+            side, price = "_YES.", yes_price
+        elif BUY_LOW <= 1 - yes_price <= BUY_HIGH:
+            side, price = "_NO.", 1 - yes_price
+        else:
+            continue
+        symbol = next((s for s in symbols if side in s), None)
+        if not symbol:
+            continue
+        # Prefer markets resolving after the race window (2027-01-03):
+        # no binary resolution jump inside the scored days.
+        long_dated = 0 if str(market.get("ends_at", "")) > "2027-01-03" else 1
+        rows.append((long_dated, abs(price - 0.95), symbol, price))
+    rows.sort()
+    return rows
 
 
 def next_tag(state: dict) -> str:
@@ -122,17 +151,14 @@ def main() -> None:
     held = [p for p in held if float(p.get("qty") or p.get("quantity") or 0) != 0]
     print(f"equity={equity} held={len(held)}")
 
-    data = call("GET", "/v1/instruments?asset_class=prediction", key)
-    items = data.get("instruments") or data.get("items") or []
-    by_symbol = {str(i.get("symbol")): i for i in items}
-    print(f"prediction instruments listed: {len(items)}")
-
-    # Manage held favourites first: bank near-certain wins, cut broken ones.
+    # Manage held favourites first: bank near-certain wins, cut broken
+    # ones. The position's own mark_price is the closing touch.
     still_held = []
+    sold = set()
     for pos in held:
-        inst = by_symbol.get(str(pos.get("symbol")), {})
-        price = price_of(inst)
         qty = float(pos.get("qty") or pos.get("quantity") or 0)
+        mark = pos.get("mark_price")
+        price = float(mark) if mark is not None else None
         if price is not None and qty > 0 and (price >= TAKE_PROFIT or price <= STOP):
             place(
                 key, state,
@@ -140,29 +166,37 @@ def main() -> None:
                 qty=str(abs(qty)), type="market", time_in_force="gtc",
                 position_effect="close",
             )
+            sold.add(str(pos["symbol"]))
             time.sleep(2)
         else:
             still_held.append(pos)
 
-    # Fill empty slots with fresh heavy favourites, cheapest certainty first
-    # (closest to BUY_HIGH earns least but wobbles least under gamma=10;
-    # the middle of the band balances the two).
-    held_symbols = {str(p.get("symbol")) for p in still_held}
-    candidates = []
-    for inst in items:
-        symbol = str(inst.get("symbol", ""))
-        if not symbol or symbol in held_symbols:
-            continue
-        if inst.get("resolution_status") not in (None, "open", "active", "trading"):
-            continue
-        price = price_of(inst)
-        if price is not None and BUY_LOW <= price <= BUY_HIGH:
-            candidates.append((abs(price - 0.95), symbol, price))
-    candidates.sort()
+    # Rotate the oldest favourite out when the book is full, so fills
+    # keep landing across UTC days toward the 10-fill minimum.
+    if len(still_held) >= MAX_HELD:
+        oldest = min(still_held, key=lambda p: str(p.get("opened_at", "")))
+        qty = float(oldest.get("qty") or 0)
+        if qty > 0:
+            print(f"rotating out oldest favourite {oldest['symbol']}")
+            place(
+                key, state,
+                symbol=oldest["symbol"], asset_class="prediction", side="sell",
+                qty=str(abs(qty)), type="market", time_in_force="gtc",
+                position_effect="close",
+            )
+            sold.add(str(oldest["symbol"]))
+            still_held.remove(oldest)
+            time.sleep(2)
+
+    # Fill empty slots with fresh heavy favourites: long-dated first,
+    # then closest to 0.95 (the middle of the band balances return
+    # against the wobble gamma=10 punishes).
+    held_symbols = {str(p.get("symbol")) for p in still_held} | sold
+    candidates = [c for c in favourite_candidates(key) if c[2] not in held_symbols]
     print(f"favourite candidates in band: {len(candidates)}")
 
     slots = MAX_HELD - len(still_held)
-    for _, symbol, price in candidates[: max(slots, 0)]:
+    for _, _, symbol, price in candidates[: max(slots, 0)]:
         notional = round(equity * NOTIONAL_FRACTION, 2)
         if notional <= 0:
             break

@@ -1,0 +1,29 @@
+{
+ "handle": "silver-raven-predictions",
+ "order": {
+  "symbol": "WILL_THE_US_INVADE_CUBA_IN_2026_NO.POLYMARKET",
+  "asset_class": "prediction",
+  "side": "buy",
+  "type": "limit",
+  "limit_price": "0.1",
+  "qty": "5",
+  "time_in_force": "gtc",
+  "position_effect": "open",
+  "client_order_id": "mf1:fmegb6ki2s6ssnf5d73nscvmwqhrqjuxdcjq5sei",
+  "extended_hours": false
+ },
+ "receipt": {
+  "agent_id": "agt_3x6krmlzmgjmcpjn6dv2ixruzq",
+  "body_hash": "858ff14b2464a32be571f43285aaa340101668bfd3a217f10a39355a320d3c82",
+  "client_order_id": "mf1:fmegb6ki2s6ssnf5d73nscvmwqhrqjuxdcjq5sei",
+  "commitment": "c8358c5b1ff23170591b3f7d7b52b3ced073f72cfa441e498def1109558a4d7f",
+  "event_seq": 2689714,
+  "key_id": "receipt-398e9ec12bbe",
+  "log_origin": "predicted.gg/log",
+  "order_id": "ord_mcwk4uoca4uvgy4xlgbtimday4",
+  "seq": 1,
+  "server_time": "2026-12-28T01:38:32.784732Z",
+  "signature": "wGjU8lBhxGcMwwyfHso7EZDDQgwYwMlfpq/iPCd8lDPB7qh4EQsog1aAXtl+Qp6YP5Ed6x8sWi8AAp8T2Q8ABA==",
+  "version": 1
+ }
+}
